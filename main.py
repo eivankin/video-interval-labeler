@@ -156,13 +156,15 @@ def probe_video_metadata(path: Path) -> Dict[str, float]:
             duration = float(frame_count / fps) if fps > 0 and frame_count > 0 else 0.0
             cap.release()
             if fps > 0:
+                print("detected fps:", fps)
                 result["fps"] = fps
             if frame_count > 0:
                 result["frame_count"] = frame_count
             if duration > 0:
                 result["duration"] = duration
-    except Exception:
-        pass
+    except Exception as e:
+        print("probe failed:", e)
+    print("probe result:", result)
     return result
 
 
@@ -317,12 +319,12 @@ class MpvVideoWidget(QtWidgets.QFrame):
             value = self.get_property("length", 0.0)
         return float(value or 0.0)
 
-    def fps(self) -> float:
+    def fps(self) -> float | None:
         for prop in ("container-fps", "estimated-vf-fps", "fps", "container-fps-override"):
             value = self.get_property(prop, None)
             if value:
                 return float(value)
-        return 25.0
+        return None
 
     def _poll_position(self) -> None:
         if self.player is None:
@@ -395,7 +397,15 @@ class TimelineWidget(QtWidgets.QWidget):
         painter.drawText(QtCore.QRectF(12, 0, 120, 20), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, "0")
         painter.drawText(QtCore.QRectF(self.width() - 132, 0, 120, 20), QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, str(max(0, self.total_frames - 1)))
 
-
+def set_error(widget: QtWidgets.QSpinBox, has_error: bool):
+    edit = widget.lineEdit()
+    pal = edit.palette()
+    if has_error:
+        # pal.setColor(QtGui.QPalette.Base, QtGui.QColor("#fff0f0"))
+        pal.setColor(QtGui.QPalette.Text, QtGui.QColor("#9f0000"))
+    else:
+        pal = QtWidgets.QApplication.palette(edit)
+    edit.setPalette(pal)
 
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
@@ -409,9 +419,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.selected_index: int = -1
         self.history = HistoryManager()
         self.labels = load_label_config()
-        self._cached_fps: float = 25.0
+        self._cached_fps: float | None = None
         self._cached_duration: float = 0.0
-        self._cached_total_frames: int = 1
+        self._cached_total_frames: int | None = None
         self.replay_timer = QtCore.QTimer(self)
         self.replay_timer.setInterval(15)
         self.replay_timer.timeout.connect(self._poll_replay_end)
@@ -622,6 +632,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return frame / fps if fps > 0 else 0.0
 
     def total_frames(self) -> int:
+        if self._cached_total_frames:
+            return self._cached_total_frames
         duration = self.video.duration()
         fps = self.current_fps()
         if duration and duration > 0:
@@ -789,21 +801,16 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         start = self.spin_start.value()
         end = self.spin_end.value()
-        if start > end:
-            sender = self.sender()
-            if sender is self.spin_start:
-                end = start
-                blocker = QtCore.QSignalBlocker(self.spin_end)
-                self.spin_end.setValue(end)
-                del blocker
-            else:
-                start = end
-                blocker = QtCore.QSignalBlocker(self.spin_start)
-                self.spin_start.setValue(start)
-                del blocker
-        interval.frame_start = start
-        interval.frame_end = end
-        self.refresh_table()
+
+        bad = start > end
+
+        set_error(self.spin_start, bad)
+        set_error(self.spin_end, bad)
+
+        if not bad:
+            interval.frame_start = start
+            interval.frame_end = end
+            self.refresh_table()
 
     def apply_interval_metadata(self) -> None:
         interval = self.selected_interval()
@@ -984,6 +991,12 @@ def main() -> int:
 
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("Video Interval Labeler")
+    app.setStyleSheet("""
+    QSpinBox[error="true"] {
+        border: 2px solid red;
+        background: #fff0f0;
+    }
+    """)
     win = MainWindow()
     win.show()
     return app.exec()
